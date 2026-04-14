@@ -11,17 +11,31 @@ export interface AiScreeningResult {
   textQuality: 'good' | 'poor' | 'unknown';
 }
 
+export interface ZeroShotResult {
+  label: string;
+  confidence: number;
+}
+
+export interface AiSummaryResult {
+  summary: string;
+  topSentences: string[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class AiScreeningService {
-  private pipeline: any = null;
+  private embeddingPipeline: any = null;
+  private zscPipeline: any = null;
   private loading = false;
   private loadPromise: Promise<void> | null = null;
+  private zscLoadPromise: Promise<void> | null = null;
 
   modelStatus: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
   modelProgress = 0;
+  zscModelStatus: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
+  zscModelProgress = 0;
 
   async loadModel(): Promise<void> {
-    if (this.pipeline) return;
+    if (this.embeddingPipeline) return;
     if (this.loadPromise) return this.loadPromise;
 
     this.loadPromise = this._loadModel();
@@ -36,10 +50,9 @@ export class AiScreeningService {
 
     try {
       const { pipeline, env } = await import('@huggingface/transformers' as any);
-      // Use browser cache, no Node.js backends
       env.allowLocalModels = false;
 
-      this.pipeline = await pipeline(
+      this.embeddingPipeline = await pipeline(
         'feature-extraction',
         'Xenova/all-MiniLM-L6-v2',
         {
@@ -61,8 +74,46 @@ export class AiScreeningService {
     }
   }
 
+  /** Load zero-shot classification model (Xenova/mobilebert-uncased-mnli) */
+  async loadZscModel(): Promise<void> {
+    if (this.zscPipeline) return;
+    if (this.zscLoadPromise) return this.zscLoadPromise;
+
+    this.zscLoadPromise = this._loadZscModel();
+    return this.zscLoadPromise;
+  }
+
+  private async _loadZscModel(): Promise<void> {
+    this.zscModelStatus = 'loading';
+    this.zscModelProgress = 0;
+
+    try {
+      const { pipeline, env } = await import('@huggingface/transformers' as any);
+      env.allowLocalModels = false;
+
+      this.zscPipeline = await pipeline(
+        'zero-shot-classification',
+        'Xenova/mobilebert-uncased-mnli',
+        {
+          progress_callback: (p: any) => {
+            if (p.status === 'progress' && p.total) {
+              this.zscModelProgress = Math.round((p.loaded / p.total) * 100);
+            }
+          }
+        }
+      );
+      this.zscModelStatus = 'ready';
+      this.zscModelProgress = 100;
+    } catch (e) {
+      console.error('Failed to load zero-shot model:', e);
+      this.zscModelStatus = 'error';
+      this.zscLoadPromise = null;
+      throw e;
+    }
+  }
+
   async screenResume(text: string, criteria: ScreeningCriteria): Promise<AiScreeningResult> {
-    if (!this.pipeline) throw new Error('Model not loaded');
+    if (!this.embeddingPipeline) throw new Error('Model not loaded');
 
     const textQuality = this.assessTextQuality(text);
 
@@ -129,7 +180,7 @@ export class AiScreeningService {
   }
 
   private async getEmbedding(text: string): Promise<number[]> {
-    const output = await this.pipeline(text, { pooling: 'mean', normalize: true });
+    const output = await this.embeddingPipeline(text, { pooling: 'mean', normalize: true });
     return Array.from(output.data as Float32Array).slice(0, 384);
   }
 
@@ -280,5 +331,133 @@ export class AiScreeningService {
     parts.push(verdict);
 
     return parts.join(' ');
+  }
+
+  // ─── ZERO-SHOT CLASSIFICATION ───
+
+  /**
+   * Classify candidate seniority level using zero-shot classification.
+   * Uses the resume text to predict: Junior, Mid-Level, Senior, Lead/Architect.
+   */
+  async classifySeniority(resumeText: string): Promise<ZeroShotResult> {
+    if (!this.zscPipeline) throw new Error('Zero-shot model not loaded');
+
+    // Take a meaningful snippet (first ~1000 chars covers summary/headline + experience)
+    const snippet = resumeText.substring(0, 1500).trim();
+
+    const labels = [
+      'junior developer with 0 to 2 years experience',
+      'mid-level developer with 3 to 5 years experience',
+      'senior developer with 6 or more years experience',
+      'lead engineer or software architect with deep expertise'
+    ];
+
+    const labelMapping: Record<string, 'Junior' | 'Mid-Level' | 'Senior' | 'Lead/Architect'> = {
+      [labels[0]]: 'Junior',
+      [labels[1]]: 'Mid-Level',
+      [labels[2]]: 'Senior',
+      [labels[3]]: 'Lead/Architect',
+    };
+
+    const result = await this.zscPipeline(snippet, labels);
+
+    const topLabel = result.labels[0];
+    const topScore = result.scores[0];
+
+    return {
+      label: labelMapping[topLabel] ?? 'Mid-Level',
+      confidence: Math.round(topScore * 100),
+    };
+  }
+
+  /**
+   * Classify resume against custom labels (generic zero-shot).
+   * E.g. classifyText(text, ['frontend', 'backend', 'fullstack', 'devops'])
+   */
+  async classifyText(text: string, labels: string[]): Promise<ZeroShotResult[]> {
+    if (!this.zscPipeline) throw new Error('Zero-shot model not loaded');
+
+    const snippet = text.substring(0, 1500).trim();
+    const result = await this.zscPipeline(snippet, labels);
+
+    return result.labels.map((label: string, i: number) => ({
+      label,
+      confidence: Math.round(result.scores[i] * 100),
+    }));
+  }
+
+  // ─── EXTRACTIVE SUMMARIZATION (Embedding-based) ───
+
+  /**
+   * Generate an extractive summary by selecting the most relevant sentences
+   * from the resume based on semantic similarity to key topics.
+   * Uses the already-loaded embedding model — no extra download.
+   */
+  async generateExtractSummary(
+    resumeText: string,
+    criteria: ScreeningCriteria,
+    maxSentences: number = 5
+  ): Promise<AiSummaryResult> {
+    if (!this.embeddingPipeline) throw new Error('Model not loaded');
+
+    // Build a query that represents what we're looking for
+    const queryParts = [
+      'professional experience and skills summary',
+      ...criteria.requiredSkills.map(s => `experience with ${s}`),
+      `${criteria.minExperienceYears} years of software development`,
+    ];
+    const query = queryParts.join('. ');
+
+    // Split resume into sentences
+    const sentences = this.extractSentences(resumeText);
+    if (sentences.length === 0) {
+      return { summary: 'No meaningful content could be extracted.', topSentences: [] };
+    }
+
+    // Get query embedding
+    const queryEmb = await this.getEmbedding(query);
+
+    // Score each sentence by relevance to the query
+    const scored: { sentence: string; score: number }[] = [];
+    for (const sentence of sentences) {
+      const emb = await this.getEmbedding(sentence);
+      const sim = this.cosineSimilarity(queryEmb, emb);
+      scored.push({ sentence, score: sim });
+    }
+
+    // Sort by relevance and pick top N
+    scored.sort((a, b) => b.score - a.score);
+    const topSentences = scored.slice(0, maxSentences).map(s => s.sentence);
+
+    // Re-order by original position for readability
+    const ordered = topSentences.sort((a, b) => {
+      return resumeText.indexOf(a) - resumeText.indexOf(b);
+    });
+
+    const summary = ordered.join(' ');
+
+    return { summary, topSentences: ordered };
+  }
+
+  /**
+   * Extract meaningful sentences from resume text.
+   */
+  private extractSentences(text: string): string[] {
+    const cleaned = text
+      .replace(/[\u200B\u200C\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[•◦▪▸►·●○]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Split on sentence-ending punctuation or newlines
+    return cleaned
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map(s => s.trim())
+      .filter(s => {
+        // Keep sentences that are meaningful (more than a few words, not just headers)
+        const words = s.split(/\s+/);
+        return words.length >= 5 && words.length <= 60 && /[a-zA-Z]/.test(s);
+      });
   }
 }

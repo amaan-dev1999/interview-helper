@@ -11,12 +11,14 @@
 7. [Services Layer](#services-layer)
    - [AtsService (Keyword Engine)](#atsservice-keyword-engine)
    - [AiScreeningService (Semantic AI Engine)](#aiscreeningservice-semantic-ai-engine)
-8. [Scoring Algorithm](#scoring-algorithm)
-9. [Skill Matching — 3-Tier Strategy](#skill-matching--3-tier-strategy)
-10. [Data Flow](#data-flow)
-11. [UI Component Breakdown](#ui-component-breakdown)
-12. [User Interactions](#user-interactions)
-13. [Key Design Decisions](#key-design-decisions)
+8. [Zero-Shot Classification](#zero-shot-classification)
+9. [Extractive Summarization](#extractive-summarization)
+10. [Scoring Algorithm](#scoring-algorithm)
+11. [Skill Matching — 3-Tier Strategy](#skill-matching--3-tier-strategy)
+12. [Data Flow](#data-flow)
+13. [UI Component Breakdown](#ui-component-breakdown)
+14. [User Interactions](#user-interactions)
+15. [Key Design Decisions](#key-design-decisions)
 
 ---
 
@@ -36,8 +38,9 @@ The screening process is visualized as a **4-agent pipeline** with real-time pro
 | **pdfjs-dist** | PDF text extraction with position-aware algorithm |
 | **mammoth** | DOCX → raw text conversion |
 | **JSZip** | ZIP file extraction and creation (batch upload/download) |
-| **@huggingface/transformers** | In-browser transformer model for semantic AI screening |
+| **@huggingface/transformers** | In-browser transformer models for semantic AI screening |
 | **Xenova/all-MiniLM-L6-v2** | Sentence-transformer model (~30MB, 384-dim embeddings) |
+| **Xenova/mobilebert-uncased-mnli** | Zero-shot classification model for seniority detection (~100MB) |
 | **TypeScript** | Type-safe models, interfaces, and service logic |
 
 ---
@@ -92,8 +95,10 @@ interface ResumeResult {
   manualOverride: boolean;        // True if recruiter manually toggled pass/fail
   textQuality: 'good' | 'poor' | 'unknown';
   screeningMode: 'keyword' | 'ai';
-  aiSummary?: string;             // Generated candidate brief
+  aiSummary?: string;             // Generated candidate brief (AI-enriched or template)
   aiConfidence?: number;
+  seniorityLevel?: 'Junior' | 'Mid-Level' | 'Senior' | 'Lead/Architect';  // Zero-shot classified
+  seniorityConfidence?: number;   // 0-100 confidence from ZSC model
   decisionReason?: string;        // Full breakdown of the decision
   agents: AgentState[];           // State of each pipeline agent
   status: 'pending' | 'processing' | 'done' | 'error';
@@ -180,10 +185,12 @@ const DEFAULT_CRITERIA: ScreeningCriteria = {
 │  │                          │  │                                 │    │
 │  │  • Text Extraction       │  │  • HuggingFace Transformers    │    │
 │  │    (pdfjs / mammoth)     │  │  • Xenova/all-MiniLM-L6-v2    │    │
-│  │  • Text Normalization    │  │  • 384-dim Embeddings          │    │
-│  │  • 3-Tier Skill Match    │  │  • Cosine Similarity ≥ 0.35   │    │
-│  │  • Regex Exp Extraction  │  │  • Text Chunking (~200 words)  │    │
-│  │  • ZIP Handling (JSZip)  │  │  • Date Range Parsing          │    │
+│  │  • Text Normalization    │  │    (Embeddings + Summarization)│    │
+│  │  • 3-Tier Skill Match    │  │  • Xenova/mobilebert-mnli     │    │
+│  │  • Regex Exp Extraction  │  │    (Zero-Shot Classification)  │    │
+│  │  • ZIP Handling (JSZip)  │  │  • Cosine Similarity ≥ 0.35   │    │
+│  │                          │  │  • Extractive Summarization   │    │
+│  │                          │  │  • Seniority Classification   │    │
 │  └─────────────────────────┘  └────────────────────────────────┘    │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -220,15 +227,19 @@ Each resume goes through a sequential pipeline of 4 specialized agents. The UI s
 **Output:** `skillsFound`, `skillsMissing`, `preferredFound`, `experienceYears`, `score`
 
 ### Agent 3: 📝 Summarizer Agent
-**Purpose:** Generate a human-readable candidate brief.
+**Purpose:** Classify candidate seniority and generate an AI-enriched candidate brief.
 
-Builds a textual summary including:
-- Years of experience
-- Required skills found vs. missing
-- Preferred/bonus skills found
-- Overall verdict: **Strong** / **Average** / **Weak** candidate
+This agent now performs 3 sub-steps when AI mode is enabled:
 
-**Output:** `aiSummary`
+| Step | Action | Model Used |
+|---|---|---|
+| 1 | **Zero-Shot Seniority Classification** — Classifies candidate as Junior / Mid-Level / Senior / Lead/Architect using NLI | `Xenova/mobilebert-uncased-mnli` |
+| 2 | **Extractive Summarization** — Selects the 5 most relevant sentences from the resume using embedding similarity to screening criteria | `Xenova/all-MiniLM-L6-v2` |
+| 3 | **Brief Assembly** — Combines seniority, key highlights, skill coverage, and verdict into a structured summary | Template logic |
+
+**Fallback:** When AI is disabled or unavailable, falls back to a template-based summary (name, experience, skills, verdict).
+
+**Output:** `aiSummary`, `seniorityLevel`, `seniorityConfidence`
 
 ### Agent 4: ⚖️ Decision Agent
 **Purpose:** Make the final pass/fail decision.
@@ -291,11 +302,18 @@ Returns the maximum years found (capped at 1-49 range).
 
 Runs a transformer model **entirely in the browser** using WebAssembly/WebGL — zero external API calls.
 
-#### Model Loading (`loadModel`)
-- Lazy-loads `Xenova/all-MiniLM-L6-v2` (~30MB) via `@huggingface/transformers`
-- Uses the `feature-extraction` pipeline
-- Progress tracking for download UI
-- Loaded once, cached for all subsequent screenings
+#### Model Loading
+
+Two models are loaded in parallel when AI mode is toggled on:
+
+| Model | Pipeline | Size | Purpose |
+|---|---|---|---|
+| `Xenova/all-MiniLM-L6-v2` | `feature-extraction` | ~30MB | Semantic skill matching + extractive summarization |
+| `Xenova/mobilebert-uncased-mnli` | `zero-shot-classification` | ~100MB | Seniority classification (Junior/Mid/Senior/Lead) |
+
+- Both lazy-loaded via `@huggingface/transformers` with progress callbacks
+- Cached in browser after first download — subsequent loads are instant
+- Each has independent status tracking (`modelStatus`, `zscModelStatus`)
 
 #### How Semantic Screening Works
 
@@ -327,8 +345,155 @@ Enhanced version with **date-range fallback**:
 - Primary: Same regex patterns as AtsService
 - Fallback: Parses employment date ranges ("Jan 2015 – Present") and calculates total years
 
-#### Summary Generation (`generateSummary`)
-Produces a structured brief: experience level, skills coverage, missing gaps, and a Strong/Average/Weak verdict.
+#### Zero-Shot Seniority Classification (`classifySeniority`)
+Classifies candidates into experience tiers using natural language inference:
+```
+Resume text (first ~1500 chars)
+    │
+    ▼
+zero-shot-classification pipeline
+    │
+    ├── "junior developer with 0 to 2 years experience"
+    ├── "mid-level developer with 3 to 5 years experience"
+    ├── "senior developer with 6 or more years experience"
+    └── "lead engineer or software architect with deep expertise"
+    │
+    ▼
+Highest scoring label → seniorityLevel + confidence %
+```
+
+#### Generic Zero-Shot Classification (`classifyText`)
+Reusable method that accepts any custom labels:
+```typescript
+await aiService.classifyText(resumeText, ['frontend', 'backend', 'fullstack', 'devops']);
+// Returns: [{ label: 'fullstack', confidence: 72 }, { label: 'backend', confidence: 18 }, ...]
+```
+
+#### Extractive Summarization (`generateExtractSummary`)
+Selects the most relevant sentences from the resume using embedding similarity:
+```
+Resume Text
+    │
+    ▼
+extractSentences()            Split into sentences (5-60 words, meaningful content)
+    │
+    ▼
+Build query embedding         Combines: "professional experience summary" +
+    │                          required skills + experience requirements
+    ▼
+Score each sentence           cosine similarity(sentence embedding, query embedding)
+    │
+    ▼
+Top 5 sentences               Re-ordered by original position for readability
+    │
+    ▼
+AiSummaryResult { summary, topSentences }
+```
+**Key advantage:** Uses the already-loaded embedding model — no extra download required.
+
+#### Template Summary Generation (`generateSummary`)
+Fallback that produces a structured brief: experience level, skills coverage, missing gaps, and a Strong/Average/Weak verdict.
+
+---
+
+## Zero-Shot Classification
+
+Zero-shot classification (ZSC) allows the system to classify resume text against **arbitrary labels without any training data**. It works by using a Natural Language Inference (NLI) model that determines if a piece of text "entails" a given hypothesis.
+
+### How It Works
+
+```
+Input:  "10+ years building distributed systems, led teams of 8-12 engineers..."
+        ×
+Labels: ["junior developer", "mid-level developer", "senior developer", "lead engineer"]
+        │
+        ▼
+NLI Model evaluates each (text, label) pair:
+  • P(entails "junior developer")      = 0.03
+  • P(entails "mid-level developer")   = 0.08
+  • P(entails "senior developer")      = 0.31
+  • P(entails "lead engineer")         = 0.58  ◄── highest
+        │
+        ▼
+Result: { label: "Lead/Architect", confidence: 58% }
+```
+
+### Why NLI beats keyword rules for seniority detection
+
+| Approach | "Led cross-functional teams and designed system architectures" | "5 years of experience" |
+|---|---|---|
+| **Keyword rules** | Misses — no explicit "senior" or "lead" keyword | Classified by number only → "Mid-Level" |
+| **Zero-shot NLI** | Understands leadership + architecture = Lead/Architect ✅ | Considers full resume context, not just one number ✅ |
+
+### Current Labels (Seniority)
+| Internal Label | Hypothesis sent to model |
+|---|---|
+| Junior | "junior developer with 0 to 2 years experience" |
+| Mid-Level | "mid-level developer with 3 to 5 years experience" |
+| Senior | "senior developer with 6 or more years experience" |
+| Lead/Architect | "lead engineer or software architect with deep expertise" |
+
+### Generic Classification
+The `classifyText(text, labels)` method is reusable for any classification task:
+```typescript
+// Classify by role type
+await classifyText(resume, ['frontend developer', 'backend developer', 'fullstack developer', 'devops engineer']);
+
+// Classify by domain
+await classifyText(resume, ['fintech', 'healthcare', 'e-commerce', 'enterprise SaaS']);
+```
+
+---
+
+## Extractive Summarization
+
+Instead of using a large generative model (which would require ~1GB+ download in-browser), the system uses **extractive summarization** — selecting the most informative sentences from the resume based on semantic relevance.
+
+### How It Works
+
+```
+1. Build a "query" from screening criteria:
+   "professional experience and skills summary.
+    experience with Java. experience with Spring Boot.
+    experience with Angular. 3 years of software development."
+
+2. Split resume into sentences (filter: 5-60 words, meaningful content)
+
+3. Embed query and all sentences using all-MiniLM-L6-v2
+
+4. Score each sentence: cosine_similarity(sentence_embedding, query_embedding)
+
+5. Select top 5 sentences, re-order by original position
+
+6. Combine with structured data (name, seniority, skills) into final brief
+```
+
+### Example Output (AI-Enriched Summary)
+```
+John Smith is a Senior professional with 8 years of experience.
+
+Key highlights: Designed and implemented microservices architecture handling 10M+
+requests daily using Spring Boot and Kafka. Led migration of monolithic application
+to cloud-native architecture on AWS EKS. Built real-time analytics dashboard with
+Angular and D3.js serving 500+ internal users. Managed cross-functional team of 6
+engineers through full SDLC lifecycle.
+
+Matched skills: Java, Spring Boot, Angular, REST API, SQL.
+Missing: None.
+Bonus: Microservices, AWS, Docker, Kubernetes, Kafka.
+
+Overall: Strong candidate (92%).
+```
+
+### Why Extractive > Generative (for browser)
+
+| Factor | Extractive (current) | Generative (e.g., distilbart) |
+|---|---|---|
+| **Model size** | 0 MB extra (reuses embedding model) | ~600MB additional download |
+| **Hallucination risk** | Zero — only uses actual resume text | Can fabricate skills or details |
+| **Speed** | Fast (~200ms for 5 sentences) | Slow (~5-10s per resume) |
+| **Accuracy** | Always factual | May misrepresent qualifications |
+| **Criteria-aware** | Query built from job requirements | Generic summary |
 
 ---
 
@@ -452,7 +617,9 @@ Uses **cosine similarity** between embedding vectors:
          │      └── Recalculate combined score
          │
          ├──▶ SUMMARIZER AGENT
-         │      └── Build candidate brief string
+         │      ├── classifySeniority()        → Junior/Mid/Senior/Lead (ZSC model)
+         │      ├── generateExtractSummary()   → top 5 relevant sentences
+         │      └── Build AI-enriched brief    → structured summary
          │
          └──▶ DECISION AGENT
                 ├── Compare score vs threshold
@@ -480,9 +647,10 @@ Skip Parser (reuse cached text) → Evaluator → Summarizer → Decision
 - AI toggle switch (enables/disables semantic engine)
 - Criteria panel toggle button
 
-#### 2. AI Loading Banner
-- Shown only during HuggingFace model download
-- Progress bar with percentage
+#### 2. AI Loading Banners
+- Embedding model progress bar (~30MB) shown during first download
+- Zero-shot classification model progress bar (~100MB) shown during first download
+- Both load in parallel when AI is toggled on
 
 #### 3. Criteria Panel (Collapsible)
 - **Required Skills** — Tag chips with add (Enter key) / remove (× button)
@@ -528,17 +696,18 @@ Expandable cards per candidate:
 - Score (colored by range)
 - Experience years
 - PASSED/FAILED badge
-- Tags: `MANUAL` (if overridden), `🧠 AI+KW` (if AI was used)
+- Tags: `MANUAL` (if overridden), `🧠 AI+KW` (if AI was used), `🎯 Senior` / `Mid-Level` / etc. (seniority badge)
 
 **Expanded detail:**
 - Mini pipeline recap (compact agent results)
-- Candidate brief (AI summary)
+- Candidate brief (AI-enriched summary with seniority tag when AI is used)
+- Seniority classification badge with confidence percentage
 - Decision reason (full breakdown)
 - Quality alert (if text quality is poor/unknown)
 - Skill grid:
   - Required skills: green (found) / red with strikethrough (missing)
   - Preferred skills: found highlighted
-- Action buttons: Toggle Pass/Fail | Show/Hide Extracted Text
+- Action buttons: Toggle Pass/Fail | Show/Hide Extracted Text | Schedule Interview
 
 ---
 
@@ -546,7 +715,7 @@ Expandable cards per candidate:
 
 | Action | Behavior |
 |---|---|
-| **Toggle AI switch** | First enable lazy-loads HuggingFace model (~30MB); toggles `useAi` flag for future screenings |
+| **Toggle AI switch** | First enable lazy-loads both HuggingFace models in parallel (~30MB embedding + ~100MB ZSC); toggles `useAi` flag for future screenings |
 | **Edit criteria** | Directly updates criteria object; applies to next file processed |
 | **Drop/select files** | Triggers sequential agent pipeline per file with live UI updates (80ms tick intervals) |
 | **Click result row** | Expands/collapses the detail panel for that candidate |
@@ -591,3 +760,16 @@ Expandable cards per candidate:
 - Angular `OnPush` strategy for performance
 - Only re-renders when input references change or events trigger
 - Important for handling multiple concurrent file screenings
+
+### 7. Zero-Shot Classification for Seniority
+- Uses NLI (Natural Language Inference) rather than hardcoded rules
+- Model understands context: a candidate who "designed system architectures" and "led teams" is classified as Senior/Lead without explicit keywords
+- Confidence score gives recruiters transparency into classification certainty
+- Generic `classifyText()` method allows reuse for any custom classification (e.g., role type, domain expertise)
+
+### 8. Extractive Summarization over Generative
+- Uses embedding similarity to **extract** the most relevant existing sentences rather than generating new text
+- **Advantages:** No hallucination risk, preserves original wording, no need for large generative model (~1GB+)
+- Leverages the already-loaded embedding model — zero additional download
+- Query is built dynamically from screening criteria, so the summary is always relevant to the job requirements
+- Sentences are re-ordered by original position for natural reading flow

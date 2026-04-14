@@ -43,6 +43,8 @@ export interface ResumeResult {
   screeningMode: ScreeningMode;
   aiSummary?: string;
   aiConfidence?: number; // 0-100
+  seniorityLevel?: 'Junior' | 'Mid-Level' | 'Senior' | 'Lead/Architect';
+  seniorityConfidence?: number; // 0-100
   decisionReason?: string;
   agents: AgentState[];
   status: 'pending' | 'processing' | 'done' | 'error';

@@ -73,8 +73,17 @@
     <div class="ai-loading-banner">
       <div class="processing-spinner"></div>
       <div class="processing-info">
-        <div class="processing-text">🧠 Downloading AI model (first time only, ~30MB)...</div>
+        <div class="processing-text">🧠 Downloading AI embedding model (first time only, ~30MB)...</div>
         <div class="processing-bar"><div class="processing-fill ai-fill" [style.width.%]="aiModelProgress"></div></div>
+      </div>
+    </div>
+  }
+  @if (zscModelStatus === 'loading') {
+    <div class="ai-loading-banner">
+      <div class="processing-spinner"></div>
+      <div class="processing-info">
+        <div class="processing-text">🎯 Downloading zero-shot classification model...</div>
+        <div class="processing-bar"><div class="processing-fill ai-fill" [style.width.%]="zscModelProgress"></div></div>
       </div>
     </div>
   }
@@ -305,6 +314,7 @@
                   {{ r.candidateName || r.fileName }}
                   @if (r.manualOverride) { <span class="override-badge">MANUAL</span> }
                   @if (r.screeningMode === 'ai') { <span class="ai-badge">🧠 AI+KW</span> }
+                  @if (r.seniorityLevel) { <span class="seniority-badge" [ngClass]="'seniority-' + r.seniorityLevel.toLowerCase().replace('/', '-')">🎯 {{ r.seniorityLevel }}</span> }
                 </div>
                 <div class="result-file">{{ r.fileName }}</div>
               </div>
@@ -331,9 +341,17 @@
                 </div>
 
                 @if (r.aiSummary) {
-                  <div class="ai-summary">
-                    <div class="ai-summary-header">📝 Candidate Brief</div>
-                    <p>{{ r.aiSummary }}</p>
+                  <div class="ai-summary" [class.ai-enriched]="r.screeningMode === 'ai'">
+                    <div class="ai-summary-header">
+                      @if (r.screeningMode === 'ai') { 🧠 AI-Enriched Summary } @else { 📝 Candidate Brief }
+                      @if (r.seniorityLevel) {
+                        <span class="seniority-tag" [ngClass]="'seniority-' + r.seniorityLevel.toLowerCase().replace('/', '-')">
+                          {{ r.seniorityLevel }}
+                          @if (r.seniorityConfidence) { <span class="confidence">({{ r.seniorityConfidence }}%)</span> }
+                        </span>
+                      }
+                    </div>
+                    <p style="white-space: pre-line;">{{ r.aiSummary }}</p>
                   </div>
                 }
 

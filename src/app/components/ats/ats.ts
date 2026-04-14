@@ -247,6 +247,8 @@ export class AtsComponent implements AfterViewChecked {
   get doneCount(): number { return this.results.filter(r => r.status === 'done').length; }
   get aiModelStatus() { return this.aiService.modelStatus; }
   get aiModelProgress() { return this.aiService.modelProgress; }
+  get zscModelStatus() { return this.aiService.zscModelStatus; }
+  get zscModelProgress() { return this.aiService.zscModelProgress; }
 
   addRequiredSkill(): void {
     const skill = this.newRequiredSkill.trim();
@@ -322,9 +324,10 @@ export class AtsComponent implements AfterViewChecked {
   exportCsv(): void {
     const done = this.results.filter(r => r.status === 'done');
     if (done.length === 0) return;
-    const headers = ['Candidate Name', 'File Name', 'Score', 'Passed', 'Experience (Years)', 'Required Skills Found', 'Required Skills Missing', 'Preferred Skills Found', 'Screening Mode', 'Text Quality'];
+    const headers = ['Candidate Name', 'File Name', 'Score', 'Passed', 'Seniority', 'Experience (Years)', 'Required Skills Found', 'Required Skills Missing', 'Preferred Skills Found', 'Screening Mode', 'Text Quality'];
     const rows = done.map(r => [
       r.candidateName, r.fileName, r.score, r.passed ? 'Yes' : 'No',
+      r.seniorityLevel ?? 'N/A',
       r.experienceYears ?? 'N/A',
       r.skillsFound.join('; '), r.skillsMissing.join('; '), r.preferredFound.join('; '),
       r.screeningMode, r.textQuality
@@ -368,7 +371,16 @@ export class AtsComponent implements AfterViewChecked {
   async toggleAi(): Promise<void> {
     if (!this.useAi) {
       if (this.aiService.modelStatus !== 'ready' && this.aiService.modelStatus !== 'loading') {
-        try { this.cdr.markForCheck(); await this.aiService.loadModel(); this.cdr.markForCheck(); } catch { return; }
+        try {
+          this.cdr.markForCheck();
+          // Load both models in parallel
+          const loads: Promise<void>[] = [this.aiService.loadModel()];
+          if (this.aiService.zscModelStatus !== 'ready' && this.aiService.zscModelStatus !== 'loading') {
+            loads.push(this.aiService.loadZscModel());
+          }
+          await Promise.all(loads);
+          this.cdr.markForCheck();
+        } catch { return; }
       }
       this.useAi = true;
     } else {
@@ -581,6 +593,78 @@ export class AtsComponent implements AfterViewChecked {
     this.cdr.markForCheck();
     await this.tick();
 
+    // ── Zero-Shot Seniority Classification ──
+    if (this.useAi && this.aiService.zscModelStatus === 'ready') {
+      this.log(agent, 'info', '🧠 Classifying seniority level...');
+      this.cdr.markForCheck();
+      await this.tick();
+      try {
+        const seniority = await this.aiService.classifySeniority(result.extractedText);
+        result.seniorityLevel = seniority.label as ResumeResult['seniorityLevel'];
+        result.seniorityConfidence = seniority.confidence;
+        agent.progress = 30;
+        this.log(agent, 'success', `Seniority: ${seniority.label} (${seniority.confidence}% confidence)`);
+        this.cdr.markForCheck();
+        await this.tick();
+      } catch (e: any) {
+        this.log(agent, 'warn', 'Seniority classification failed — skipping');
+      }
+    }
+
+    // ── Extractive Summarization ──
+    if (this.useAi && this.aiService.modelStatus === 'ready') {
+      this.log(agent, 'info', '🧠 Running AI extractive summarization...');
+      this.cdr.markForCheck();
+      await this.tick();
+      try {
+        const summaryResult = await this.aiService.generateExtractSummary(
+          result.extractedText, this.criteria, 5
+        );
+        agent.progress = 70;
+        this.log(agent, 'info', `Extracted ${summaryResult.topSentences.length} key sentences from resume`);
+        this.cdr.markForCheck();
+        await this.tick();
+
+        // Build final summary combining structured data + AI extraction
+        const parts: string[] = [];
+        if (result.candidateName) parts.push(`${result.candidateName}`);
+        if (result.seniorityLevel) parts.push(`is a ${result.seniorityLevel} professional`);
+        if (result.experienceYears !== null) parts.push(`with ${result.experienceYears} years of experience`);
+        parts.push('.');
+
+        if (summaryResult.summary) {
+          parts.push(`\n\nKey highlights: ${summaryResult.summary}`);
+        }
+
+        if (result.skillsFound.length > 0) parts.push(`\n\nMatched skills: ${result.skillsFound.join(', ')}.`);
+        if (result.skillsMissing.length > 0) parts.push(`Missing: ${result.skillsMissing.join(', ')}.`);
+        if (result.preferredFound.length > 0) parts.push(`Bonus: ${result.preferredFound.join(', ')}.`);
+
+        const strength = result.score >= 75 ? 'Strong' : result.score >= 50 ? 'Average' : 'Weak';
+        parts.push(`\n\nOverall: ${strength} candidate (${result.score}%).`);
+
+        result.aiSummary = parts.join(' ').replace(/ \./g, '.').trim();
+        this.log(agent, 'success', 'AI-enriched summary generated');
+      } catch (e: any) {
+        this.log(agent, 'warn', 'AI summarization failed, using template summary');
+        result.aiSummary = this.buildTemplateSummary(result);
+      }
+    } else {
+      result.aiSummary = this.buildTemplateSummary(result);
+    }
+
+    agent.progress = 100;
+    agent.status = 'done';
+    const strength = result.score >= 75 ? 'Strong' : result.score >= 50 ? 'Average' : 'Weak';
+    const seniorityTag = result.seniorityLevel ? ` · ${result.seniorityLevel}` : '';
+    agent.result = `${strength} candidate${seniorityTag}`;
+    this.log(agent, 'success', 'Candidate brief ready');
+    this.cdr.markForCheck();
+    await this.tick();
+  }
+
+  /** Fallback template summary when AI is not available */
+  private buildTemplateSummary(result: ResumeResult): string {
     const parts: string[] = [];
     if (result.candidateName) parts.push(`${result.candidateName}`);
     if (result.experienceYears !== null) parts.push(`has ${result.experienceYears} years of experience`);
@@ -591,13 +675,7 @@ export class AtsComponent implements AfterViewChecked {
     const strength = result.score >= 75 ? 'Strong' : result.score >= 50 ? 'Average' : 'Weak';
     parts.push(`Overall: ${strength} candidate (${result.score}%)`);
 
-    result.aiSummary = parts.join('. ') + '.';
-    agent.progress = 100;
-    agent.status = 'done';
-    agent.result = `${strength} candidate profile generated`;
-    this.log(agent, 'success', 'Candidate brief ready');
-    this.cdr.markForCheck();
-    await this.tick();
+    return parts.join('. ') + '.';
   }
 
   // ─── AGENT 4: Decision ───

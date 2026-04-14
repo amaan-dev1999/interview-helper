@@ -263,6 +263,28 @@
 // ═══ Badges ═══
 .override-badge { font-size: 9px; font-weight: 700; background: #eef2ff; color: #6366f1; padding: 2px 7px; border-radius: 4px; margin-left: 6px; letter-spacing: 0.5px; vertical-align: middle; }
 .ai-badge { font-size: 9px; font-weight: 700; background: linear-gradient(135deg, #ede9fe, #ddd6fe); color: #7c3aed; padding: 2px 8px; border-radius: 4px; margin-left: 6px; letter-spacing: 0.5px; vertical-align: middle; }
+.seniority-badge { font-size: 9px; font-weight: 700; padding: 2px 8px; border-radius: 4px; margin-left: 6px; letter-spacing: 0.5px; vertical-align: middle; }
+.seniority-junior { background: #dbeafe; color: #2563eb; }
+.seniority-mid-level { background: #fef3c7; color: #d97706; }
+.seniority-senior { background: #d1fae5; color: #059669; }
+.seniority-lead-architect { background: linear-gradient(135deg, #fce7f3, #ede9fe); color: #9333ea; }
+
+// Seniority tag in summary
+.seniority-tag { font-size: 11px; font-weight: 700; padding: 2px 10px; border-radius: 10px; margin-left: 8px; vertical-align: middle; }
+.seniority-tag.seniority-junior { background: #dbeafe; color: #2563eb; }
+.seniority-tag.seniority-mid-level { background: #fef3c7; color: #d97706; }
+.seniority-tag.seniority-senior { background: #d1fae5; color: #059669; }
+.seniority-tag.seniority-lead-architect { background: linear-gradient(135deg, #fce7f3, #ede9fe); color: #9333ea; }
+.seniority-tag .confidence { font-weight: 500; font-size: 10px; opacity: 0.7; margin-left: 2px; }
+
+// AI-enriched summary
+.ai-summary.ai-enriched {
+  background: linear-gradient(135deg, #f5f3ff, #ede9fe);
+  border-left: 3px solid #7c3aed;
+}
+.ai-summary.ai-enriched .ai-summary-header {
+  color: #5b21b6;
+}
 
 // ═══ Detail Expand ═══
 .result-detail { padding: 0 18px 18px; border-top: 1px solid #f3f4f6; }
