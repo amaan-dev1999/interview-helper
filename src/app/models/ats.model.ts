@@ -65,3 +65,82 @@ export const DEFAULT_CRITERIA: ScreeningCriteria = {
   minExperienceYears: 3,
   passThreshold: 60
 };
+
+export interface RolePreset {
+  name: string;
+  icon: string;
+  criteria: ScreeningCriteria;
+}
+
+export const ROLE_PRESETS: RolePreset[] = [
+  {
+    name: 'Java Fullstack',
+    icon: '☕',
+    criteria: {
+      requiredSkills: ['Java', 'Spring Boot', 'Angular', 'REST API', 'SQL'],
+      preferredSkills: ['Microservices', 'AWS', 'Docker', 'Kubernetes', 'CI/CD', 'Git', 'MongoDB', 'Kafka', 'React'],
+      minExperienceYears: 3,
+      passThreshold: 60
+    }
+  },
+  {
+    name: 'Frontend Developer',
+    icon: '🎨',
+    criteria: {
+      requiredSkills: ['JavaScript', 'TypeScript', 'React', 'HTML', 'CSS'],
+      preferredSkills: ['Angular', 'Vue', 'Next.js', 'Redux', 'Tailwind CSS', 'Webpack', 'Jest', 'Cypress', 'GraphQL', 'Figma'],
+      minExperienceYears: 2,
+      passThreshold: 60
+    }
+  },
+  {
+    name: 'Backend Developer',
+    icon: '⚙️',
+    criteria: {
+      requiredSkills: ['Java', 'Spring Boot', 'REST API', 'SQL', 'Microservices'],
+      preferredSkills: ['Kafka', 'RabbitMQ', 'Redis', 'Docker', 'Kubernetes', 'AWS', 'MongoDB', 'PostgreSQL', 'CI/CD', 'Git'],
+      minExperienceYears: 3,
+      passThreshold: 60
+    }
+  },
+  {
+    name: 'DevOps Engineer',
+    icon: '🚀',
+    criteria: {
+      requiredSkills: ['Docker', 'Kubernetes', 'CI/CD', 'AWS', 'Linux'],
+      preferredSkills: ['Terraform', 'Ansible', 'Jenkins', 'GitHub Actions', 'Prometheus', 'Grafana', 'Helm', 'Azure', 'GCP', 'Python'],
+      minExperienceYears: 3,
+      passThreshold: 60
+    }
+  },
+  {
+    name: 'Data Engineer',
+    icon: '📊',
+    criteria: {
+      requiredSkills: ['Python', 'SQL', 'Apache Spark', 'ETL', 'Data Modeling'],
+      preferredSkills: ['Kafka', 'Airflow', 'AWS', 'Snowflake', 'Hadoop', 'Databricks', 'dbt', 'Redshift', 'BigQuery', 'Scala'],
+      minExperienceYears: 3,
+      passThreshold: 60
+    }
+  },
+  {
+    name: 'QA / SDET',
+    icon: '🧪',
+    criteria: {
+      requiredSkills: ['Selenium', 'Java', 'Test Automation', 'API Testing', 'SQL'],
+      preferredSkills: ['Cypress', 'Playwright', 'JMeter', 'Postman', 'CI/CD', 'Git', 'Jenkins', 'Docker', 'BDD', 'Jest'],
+      minExperienceYears: 2,
+      passThreshold: 55
+    }
+  },
+  {
+    name: 'Cloud Architect',
+    icon: '☁️',
+    criteria: {
+      requiredSkills: ['AWS', 'Cloud Architecture', 'Microservices', 'Terraform', 'Security'],
+      preferredSkills: ['Azure', 'GCP', 'Kubernetes', 'Docker', 'Serverless', 'API Gateway', 'CloudFormation', 'Well-Architected', 'Cost Optimization', 'Compliance'],
+      minExperienceYears: 5,
+      passThreshold: 65
+    }
+  },
+];

@@ -1,9 +1,11 @@
-import { Component, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ChangeDetectorRef, ChangeDetectionStrategy, ViewChild, ElementRef, AfterViewChecked } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import { AtsService } from '../../services/ats.service';
 import { AiScreeningService } from '../../services/ai-screening.service';
-import { ScreeningCriteria, ResumeResult, DEFAULT_CRITERIA, AgentState, createAgentStates } from '../../models/ats.model';
+import { CandidateService } from '../../services/candidate.service';
+import { ScreeningCriteria, ResumeResult, DEFAULT_CRITERIA, AgentState, createAgentStates, ROLE_PRESETS, RolePreset } from '../../models/ats.model';
 
 @Component({
   selector: 'app-ats',
@@ -13,7 +15,7 @@ import { ScreeningCriteria, ResumeResult, DEFAULT_CRITERIA, AgentState, createAg
   styleUrl: './ats.scss',
   changeDetection: ChangeDetectionStrategy.OnPush
 })
-export class AtsComponent {
+export class AtsComponent implements AfterViewChecked {
   criteria: ScreeningCriteria = { ...DEFAULT_CRITERIA };
   results: ResumeResult[] = [];
   processing = false;
@@ -25,20 +27,219 @@ export class AtsComponent {
   expandedIndex: number | null = null;
   filterMode: 'all' | 'passed' | 'failed' = 'all';
   useAi = false;
+  isDragOver = false;
+  sortBy: 'score-desc' | 'score-asc' | 'name' | 'default' = 'default';
+  showConfirmClear = false;
+  toastMessage = '';
+  toastType: 'success' | 'error' | 'info' = 'info';
+  showToast = false;
+  processingStartTime = 0;
+  processingElapsed = '';
+  private timerInterval: any = null;
+  rolePresets: RolePreset[] = ROLE_PRESETS;
+  selectedPreset = '';
+  showPresets = false;
+  showScheduleModal = false;
+  scheduleCandidate: ResumeResult | null = null;
 
   // Currently processing result (for live agent view)
   activeResult: ResumeResult | null = null;
 
+  @ViewChild('chartCanvas') chartCanvas!: ElementRef<HTMLCanvasElement>;
+  @ViewChild('scoreChartCanvas') scoreChartCanvas!: ElementRef<HTMLCanvasElement>;
+  private chartsDrawn = false;
+
   constructor(
     private atsService: AtsService,
     private aiService: AiScreeningService,
+    private candidateService: CandidateService,
+    private router: Router,
     private cdr: ChangeDetectorRef
   ) {}
 
+  ngAfterViewChecked(): void {
+    if (this.doneCount > 0 && this.chartCanvas && !this.chartsDrawn) {
+      this.drawCharts();
+      this.chartsDrawn = true;
+    }
+  }
+
+  private drawCharts(): void {
+    this.drawDonutChart();
+    this.drawScoreChart();
+  }
+
+  private drawDonutChart(): void {
+    const canvas = this.chartCanvas?.nativeElement;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const passed = this.passedCount;
+    const failed = this.failedCount;
+    const total = passed + failed;
+    if (total === 0) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(cx, cy) - 10;
+    const innerR = r * 0.6;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Draw passed arc
+    const passAngle = (passed / total) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + passAngle);
+    ctx.arc(cx, cy, innerR, -Math.PI / 2 + passAngle, -Math.PI / 2, true);
+    ctx.closePath();
+    const passGrad = ctx.createLinearGradient(0, 0, w, h);
+    passGrad.addColorStop(0, '#22c55e');
+    passGrad.addColorStop(1, '#4ade80');
+    ctx.fillStyle = passGrad;
+    ctx.fill();
+
+    // Draw failed arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI / 2 + passAngle, -Math.PI / 2 + Math.PI * 2);
+    ctx.arc(cx, cy, innerR, -Math.PI / 2 + Math.PI * 2, -Math.PI / 2 + passAngle, true);
+    ctx.closePath();
+    const failGrad = ctx.createLinearGradient(0, 0, w, h);
+    failGrad.addColorStop(0, '#ef4444');
+    failGrad.addColorStop(1, '#f87171');
+    ctx.fillStyle = failGrad;
+    ctx.fill();
+
+    // Center text
+    ctx.fillStyle = '#1e1b4b';
+    ctx.font = 'bold 28px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${Math.round((passed / total) * 100)}%`, cx, cy - 8);
+    ctx.font = '600 11px system-ui';
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillText('Pass Rate', cx, cy + 14);
+  }
+
+  private drawScoreChart(): void {
+    const canvas = this.scoreChartCanvas?.nativeElement;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const doneResults = this.results.filter(r => r.status === 'done');
+    if (doneResults.length === 0) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const padding = { top: 20, right: 15, bottom: 35, left: 35 };
+    const chartW = w - padding.left - padding.right;
+    const chartH = h - padding.top - padding.bottom;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Y-axis labels
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '500 10px system-ui';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i++) {
+      const val = i * 25;
+      const y = padding.top + chartH - (val / 100) * chartH;
+      ctx.fillText(`${val}`, padding.left - 6, y);
+      ctx.strokeStyle = '#f3f4f6';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padding.left, y);
+      ctx.lineTo(w - padding.right, y);
+      ctx.stroke();
+    }
+
+    // Threshold line
+    const threshY = padding.top + chartH - (this.criteria.passThreshold / 100) * chartH;
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(padding.left, threshY);
+    ctx.lineTo(w - padding.right, threshY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ef4444';
+    ctx.font = '600 9px system-ui';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${this.criteria.passThreshold}%`, w - padding.right + 2, threshY);
+
+    // Bars
+    const barGap = 4;
+    const maxBars = Math.min(doneResults.length, 20);
+    const barW = Math.max(12, Math.min(30, (chartW - barGap * maxBars) / maxBars));
+    const totalBarsW = maxBars * (barW + barGap) - barGap;
+    const startX = padding.left + (chartW - totalBarsW) / 2;
+
+    const sorted = [...doneResults].slice(0, maxBars);
+    sorted.forEach((r, i) => {
+      const x = startX + i * (barW + barGap);
+      const barH = (r.score / 100) * chartH;
+      const y = padding.top + chartH - barH;
+
+      const grad = ctx.createLinearGradient(x, y, x, padding.top + chartH);
+      if (r.score >= 70) {
+        grad.addColorStop(0, '#22c55e');
+        grad.addColorStop(1, '#86efac');
+      } else if (r.score >= this.criteria.passThreshold) {
+        grad.addColorStop(0, '#f59e0b');
+        grad.addColorStop(1, '#fcd34d');
+      } else {
+        grad.addColorStop(0, '#ef4444');
+        grad.addColorStop(1, '#fca5a5');
+      }
+
+      // Rounded top bar
+      const radius = Math.min(4, barW / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + barW - radius, y);
+      ctx.quadraticCurveTo(x + barW, y, x + barW, y + radius);
+      ctx.lineTo(x + barW, padding.top + chartH);
+      ctx.lineTo(x, padding.top + chartH);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Name label
+      ctx.save();
+      ctx.translate(x + barW / 2, padding.top + chartH + 6);
+      ctx.rotate(-Math.PI / 4);
+      ctx.fillStyle = '#6b7280';
+      ctx.font = '500 8px system-ui';
+      ctx.textAlign = 'right';
+      ctx.fillText(r.candidateName?.split(' ')[0] || 'N/A', 0, 0);
+      ctx.restore();
+    });
+  }
+
+  refreshCharts(): void {
+    this.chartsDrawn = false;
+    this.cdr.markForCheck();
+    setTimeout(() => {
+      this.drawCharts();
+      this.chartsDrawn = true;
+    });
+  }
+
   get filteredResults(): ResumeResult[] {
-    if (this.filterMode === 'passed') return this.results.filter(r => r.passed);
-    if (this.filterMode === 'failed') return this.results.filter(r => !r.passed);
-    return this.results;
+    let list = this.results;
+    if (this.filterMode === 'passed') list = list.filter(r => r.passed);
+    if (this.filterMode === 'failed') list = list.filter(r => !r.passed);
+    if (this.sortBy === 'score-desc') return [...list].sort((a, b) => b.score - a.score);
+    if (this.sortBy === 'score-asc') return [...list].sort((a, b) => a.score - b.score);
+    if (this.sortBy === 'name') return [...list].sort((a, b) => (a.candidateName || a.fileName).localeCompare(b.candidateName || b.fileName));
+    return list;
   }
 
   get passedCount(): number { return this.results.filter(r => r.passed && r.status === 'done').length; }
@@ -62,13 +263,106 @@ export class AtsComponent {
 
   async onFileDrop(event: DragEvent): Promise<void> {
     event.preventDefault();
+    this.isDragOver = false;
     const files = event.dataTransfer?.files;
     if (files) await this.processFiles(Array.from(files));
   }
-  onDragOver(event: DragEvent): void { event.preventDefault(); }
+  onDragOver(event: DragEvent): void { event.preventDefault(); this.isDragOver = true; }
+  onDragLeave(event: DragEvent): void { this.isDragOver = false; }
   async onFileSelect(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     if (input.files) { await this.processFiles(Array.from(input.files)); input.value = ''; }
+  }
+
+  applyPreset(preset: RolePreset): void {
+    this.criteria = {
+      requiredSkills: [...preset.criteria.requiredSkills],
+      preferredSkills: [...preset.criteria.preferredSkills],
+      minExperienceYears: preset.criteria.minExperienceYears,
+      passThreshold: preset.criteria.passThreshold,
+    };
+    this.selectedPreset = preset.name;
+    this.showPresets = false;
+    this.showToastMessage(`Applied "${preset.name}" preset`, 'success');
+    this.cdr.markForCheck();
+  }
+
+  showToastMessage(message: string, type: 'success' | 'error' | 'info' = 'info'): void {
+    this.toastMessage = message;
+    this.toastType = type;
+    this.showToast = true;
+    this.cdr.markForCheck();
+    setTimeout(() => { this.showToast = false; this.cdr.markForCheck(); }, 3000);
+  }
+
+  scheduleInterview(result: ResumeResult): void {
+    this.scheduleCandidate = result;
+    this.showScheduleModal = true;
+    this.cdr.markForCheck();
+  }
+
+  confirmScheduleInterview(): void {
+    if (!this.scheduleCandidate) return;
+    const r = this.scheduleCandidate;
+    this.candidateService.createCandidate(
+      r.candidateName || r.fileName.replace(/\.[^.]+$/, ''),
+      r.experienceYears ?? 0
+    );
+    this.showScheduleModal = false;
+    this.showToastMessage(`${r.candidateName || r.fileName} added to interview pipeline`, 'success');
+    this.scheduleCandidate = null;
+    this.cdr.markForCheck();
+  }
+
+  cancelSchedule(): void {
+    this.showScheduleModal = false;
+    this.scheduleCandidate = null;
+  }
+
+  exportCsv(): void {
+    const done = this.results.filter(r => r.status === 'done');
+    if (done.length === 0) return;
+    const headers = ['Candidate Name', 'File Name', 'Score', 'Passed', 'Experience (Years)', 'Required Skills Found', 'Required Skills Missing', 'Preferred Skills Found', 'Screening Mode', 'Text Quality'];
+    const rows = done.map(r => [
+      r.candidateName, r.fileName, r.score, r.passed ? 'Yes' : 'No',
+      r.experienceYears ?? 'N/A',
+      r.skillsFound.join('; '), r.skillsMissing.join('; '), r.preferredFound.join('; '),
+      r.screeningMode, r.textQuality
+    ]);
+    const csv = [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ATS_Screening_Results_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    this.showToastMessage(`Exported ${done.length} results to CSV`, 'success');
+  }
+
+  private startTimer(): void {
+    this.processingStartTime = Date.now();
+    this.processingElapsed = '0.0s';
+    this.timerInterval = setInterval(() => {
+      const elapsed = (Date.now() - this.processingStartTime) / 1000;
+      this.processingElapsed = elapsed < 60 ? `${elapsed.toFixed(1)}s` : `${Math.floor(elapsed / 60)}m ${Math.round(elapsed % 60)}s`;
+      this.cdr.markForCheck();
+    }, 100);
+  }
+
+  private stopTimer(): void {
+    if (this.timerInterval) { clearInterval(this.timerInterval); this.timerInterval = null; }
+  }
+
+  get avgScore(): number {
+    const done = this.results.filter(r => r.status === 'done');
+    return done.length > 0 ? Math.round(done.reduce((s, r) => s + r.score, 0) / done.length) : 0;
+  }
+
+  get topMissingSkills(): { skill: string; count: number }[] {
+    const counts: Record<string, number> = {};
+    this.results.filter(r => r.status === 'done').forEach(r => r.skillsMissing.forEach(s => { counts[s] = (counts[s] || 0) + 1; }));
+    return Object.entries(counts).map(([skill, count]) => ({ skill, count })).sort((a, b) => b.count - a.count).slice(0, 5);
   }
 
   async toggleAi(): Promise<void> {
@@ -87,6 +381,8 @@ export class AtsComponent {
     this.processing = true;
     this.processedCount = 0;
     this.processingCount = 0;
+    this.chartsDrawn = false;
+    this.startTimer();
     this.cdr.markForCheck();
 
     for (const file of files) {
@@ -105,7 +401,9 @@ export class AtsComponent {
             this.processedCount++;
             this.cdr.markForCheck();
           }
-        } catch { console.error('Failed to extract zip:', file.name); }
+        } catch (e: any) {
+          this.showToastMessage(`Failed to extract ZIP: ${file.name}`, 'error');
+        }
       } else if (['pdf', 'docx', 'txt'].includes(ext ?? '')) {
         this.processingCount++;
         const fileData = new Uint8Array(await file.arrayBuffer());
@@ -115,10 +413,17 @@ export class AtsComponent {
         await this.runAgentPipeline(result, file);
         this.processedCount++;
         this.cdr.markForCheck();
+      } else {
+        this.showToastMessage(`Unsupported file type: ${file.name}`, 'error');
       }
     }
     this.processing = false;
     this.activeResult = null;
+    this.stopTimer();
+    if (this.processedCount > 0) {
+      this.showToastMessage(`Screened ${this.processedCount} resume${this.processedCount > 1 ? 's' : ''} in ${this.processingElapsed}`, 'success');
+    }
+    this.refreshCharts();
     this.cdr.markForCheck();
   }
 
@@ -357,10 +662,24 @@ export class AtsComponent {
   }
 
   clearAll(): void {
+    this.showConfirmClear = true;
+    this.cdr.markForCheck();
+  }
+
+  confirmClearAll(): void {
     this.results = [];
     this.expandedIndex = null;
     this.filterMode = 'all';
     this.activeResult = null;
+    this.showConfirmClear = false;
+    this.chartsDrawn = false;
+    this.showToastMessage('All results cleared', 'info');
+    this.cdr.markForCheck();
+  }
+
+  cancelClear(): void {
+    this.showConfirmClear = false;
+    this.cdr.markForCheck();
   }
 
   getScoreClass(score: number): string {
@@ -411,6 +730,7 @@ export class AtsComponent {
 
     this.processing = false;
     this.activeResult = null;
+    this.refreshCharts();
     this.cdr.markForCheck();
   }
 }

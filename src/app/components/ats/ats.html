@@ -1,4 +1,49 @@
 <div class="ats">
+  <!-- Toast Notification -->
+  @if (showToast) {
+    <div class="toast" [ngClass]="'toast-' + toastType">
+      <span class="toast-icon">
+        @if (toastType === 'success') { ✅ } @else if (toastType === 'error') { ❌ } @else { ℹ️ }
+      </span>
+      <span>{{ toastMessage }}</span>
+      <button class="toast-close" (click)="showToast = false">✕</button>
+    </div>
+  }
+
+  <!-- Confirm Clear Dialog -->
+  @if (showConfirmClear) {
+    <div class="modal-overlay" (click)="cancelClear()">
+      <div class="modal-box" (click)="$event.stopPropagation()">
+        <div class="modal-icon">⚠️</div>
+        <h3>Clear All Results?</h3>
+        <p>This will remove all {{ results.length }} screening results. This action cannot be undone.</p>
+        <div class="modal-actions">
+          <button class="btn btn-outline btn-sm" (click)="cancelClear()">Cancel</button>
+          <button class="btn btn-danger btn-sm" (click)="confirmClearAll()">Yes, Clear All</button>
+        </div>
+      </div>
+    </div>
+  }
+
+  <!-- Schedule Interview Modal -->
+  @if (showScheduleModal && scheduleCandidate) {
+    <div class="modal-overlay" (click)="cancelSchedule()">
+      <div class="modal-box" (click)="$event.stopPropagation()">
+        <div class="modal-icon">📋</div>
+        <h3>Schedule Interview</h3>
+        <p>Add <strong>{{ scheduleCandidate.candidateName || scheduleCandidate.fileName }}</strong> to the interview pipeline?</p>
+        <div class="modal-detail">
+          <span>Score: <strong>{{ scheduleCandidate.score }}%</strong></span>
+          <span>Experience: <strong>{{ scheduleCandidate.experienceYears ?? 'N/A' }} yrs</strong></span>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-outline btn-sm" (click)="cancelSchedule()">Cancel</button>
+          <button class="btn btn-primary btn-sm" (click)="confirmScheduleInterview()">✅ Add to Interviews</button>
+        </div>
+      </div>
+    </div>
+  }
+
   <div class="ats-header">
     <div>
       <h1>🤖 AI Resume Screening Agent</h1>
@@ -34,8 +79,20 @@
     </div>
   }
 
-  <!-- Screening Criteria Panel -->
+  <!-- Role Presets -->
   @if (showCriteria) {
+    <div class="presets-bar">
+      <span class="presets-label">Quick Presets:</span>
+      <div class="presets-list">
+        @for (preset of rolePresets; track preset.name) {
+          <button class="preset-chip" [class.active]="selectedPreset === preset.name" (click)="applyPreset(preset)">
+            <span>{{ preset.icon }}</span> {{ preset.name }}
+          </button>
+        }
+      </div>
+    </div>
+
+    <!-- Screening Criteria Panel -->
     <div class="criteria-panel">
       <div class="criteria-section">
         <h3>Required Skills (weighted 60%)</h3>
@@ -79,13 +136,26 @@
   }
 
   <!-- Upload Zone -->
-  <div class="upload-zone" (drop)="onFileDrop($event)" (dragover)="onDragOver($event)">
+  <div class="upload-zone" [class.drag-over]="isDragOver" (drop)="onFileDrop($event)" (dragover)="onDragOver($event)" (dragleave)="onDragLeave($event)">
     <div class="upload-icon">📁</div>
     <p class="upload-title">Drop resumes here or click to browse</p>
     <p class="upload-hint">Supports .pdf, .docx, .txt files or a .zip containing resumes</p>
     <input type="file" multiple accept=".pdf,.docx,.txt,.zip" (change)="onFileSelect($event)" #fileInput />
     <button class="btn btn-primary" (click)="fileInput.click()" [disabled]="processing">Browse Files</button>
   </div>
+
+  <!-- Batch Progress Bar -->
+  @if (processing && processingCount > 1) {
+    <div class="batch-progress">
+      <div class="batch-info">
+        <span class="batch-text">⏳ Processing {{ processedCount + 1 }} of {{ processingCount }} resumes...</span>
+        <span class="batch-time">{{ processingElapsed }}</span>
+      </div>
+      <div class="processing-bar">
+        <div class="processing-fill" [style.width.%]="(processedCount / processingCount) * 100"></div>
+      </div>
+    </div>
+  }
 
   <!-- ═══ LIVE AGENT PIPELINE ═══ -->
   @if (activeResult) {
@@ -137,6 +207,57 @@
   <!-- ═══ RESULTS ═══ -->
   @if (results.length > 0) {
     <div class="results-section">
+      <!-- Analytics Dashboard -->
+      @if (doneCount > 0) {
+        <div class="analytics-panel">
+          <div class="analytics-grid">
+            <div class="chart-card">
+              <h4>Pass / Fail Ratio</h4>
+              <canvas #chartCanvas width="180" height="180"></canvas>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-dot pass-dot"></span> Passed ({{ passedCount }})</span>
+                <span class="legend-item"><span class="legend-dot fail-dot"></span> Failed ({{ failedCount }})</span>
+              </div>
+            </div>
+            <div class="chart-card chart-card-wide">
+              <h4>Score Distribution <span class="chart-hint">(threshold: {{ criteria.passThreshold }}%)</span></h4>
+              <canvas #scoreChartCanvas width="420" height="180"></canvas>
+            </div>
+            <div class="chart-card">
+              <h4>Quick Stats</h4>
+              <div class="quick-stats">
+                <div class="qs-item">
+                  <span class="qs-value">{{ avgScore }}%</span>
+                  <span class="qs-label">Avg Score</span>
+                </div>
+                <div class="qs-item">
+                  <span class="qs-value">{{ processingElapsed || '—' }}</span>
+                  <span class="qs-label">Processing Time</span>
+                </div>
+                <div class="qs-item">
+                  <span class="qs-value">{{ doneCount }}</span>
+                  <span class="qs-label">Screened</span>
+                </div>
+              </div>
+              @if (topMissingSkills.length > 0) {
+                <div class="missing-skills-bar">
+                  <h5>Top Missing Skills</h5>
+                  @for (item of topMissingSkills; track item.skill) {
+                    <div class="missing-row">
+                      <span class="missing-name">{{ item.skill }}</span>
+                      <div class="missing-bar-track">
+                        <div class="missing-bar-fill" [style.width.%]="(item.count / doneCount) * 100"></div>
+                      </div>
+                      <span class="missing-count">{{ item.count }}</span>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
       <div class="stats-bar">
         <div class="stat"><span class="stat-num">{{ results.length }}</span><span class="stat-label">Total</span></div>
         <div class="stat stat-pass"><span class="stat-num">{{ passedCount }}</span><span class="stat-label">Passed</span></div>
@@ -151,8 +272,17 @@
           <button class="ftab" [class.active]="filterMode === 'all'" (click)="filterMode = 'all'">All</button>
           <button class="ftab ftab-pass" [class.active]="filterMode === 'passed'" (click)="filterMode = 'passed'">✅ Passed</button>
           <button class="ftab ftab-fail" [class.active]="filterMode === 'failed'" (click)="filterMode = 'failed'">❌ Failed</button>
+          <select class="sort-select" [(ngModel)]="sortBy">
+            <option value="default">Sort: Default</option>
+            <option value="score-desc">Score: High → Low</option>
+            <option value="score-asc">Score: Low → High</option>
+            <option value="name">Name: A → Z</option>
+          </select>
         </div>
         <div class="results-actions">
+          @if (doneCount > 0) {
+            <button class="btn btn-outline btn-sm" (click)="exportCsv()">📄 Export CSV</button>
+          }
           @if (passedCount > 0) {
             <button class="btn btn-success btn-sm" (click)="downloadPassedZip()">📦 Download Passed ({{ passedCount }})</button>
           }
@@ -242,6 +372,11 @@
                 </div>
 
                 <div class="detail-actions">
+                  @if (r.passed) {
+                    <button class="btn btn-sm btn-schedule" (click)="scheduleInterview(r); $event.stopPropagation()">
+                      📋 Schedule Interview
+                    </button>
+                  }
                   <button class="btn btn-sm" [ngClass]="r.passed ? 'btn-fail-override' : 'btn-pass-override'" (click)="toggleOverride(r); $event.stopPropagation()">
                     {{ r.passed ? '❌ Mark as Failed' : '✅ Mark as Passed' }}
                   </button>
