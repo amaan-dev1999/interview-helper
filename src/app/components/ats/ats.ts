@@ -5,6 +5,7 @@ import { Router } from '@angular/router';
 import { AtsService } from '../../services/ats.service';
 import { AiScreeningService } from '../../services/ai-screening.service';
 import { CandidateService } from '../../services/candidate.service';
+import { JdParserService, JdParseResult } from '../../services/jd-parser.service';
 import { ScreeningCriteria, ResumeResult, DEFAULT_CRITERIA, AgentState, createAgentStates, ROLE_PRESETS, RolePreset } from '../../models/ats.model';
 
 @Component({
@@ -42,6 +43,12 @@ export class AtsComponent implements AfterViewChecked {
   showScheduleModal = false;
   scheduleCandidate: ResumeResult | null = null;
 
+  // JD Upload state
+  jdParsing = false;
+  jdParseResult: JdParseResult | null = null;
+  jdFileName = '';
+  jdIsDragOver = false;
+
   // Currently processing result (for live agent view)
   activeResult: ResumeResult | null = null;
 
@@ -53,6 +60,7 @@ export class AtsComponent implements AfterViewChecked {
     private atsService: AtsService,
     private aiService: AiScreeningService,
     private candidateService: CandidateService,
+    private jdParser: JdParserService,
     private router: Router,
     private cdr: ChangeDetectorRef
   ) {}
@@ -285,7 +293,67 @@ export class AtsComponent implements AfterViewChecked {
     };
     this.selectedPreset = preset.name;
     this.showPresets = false;
+    this.jdParseResult = null;
+    this.jdFileName = '';
     this.showToastMessage(`Applied "${preset.name}" preset`, 'success');
+    this.cdr.markForCheck();
+  }
+
+  // ─── JD Upload ───
+
+  async onJdFileSelect(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    if (input.files?.[0]) {
+      await this.parseJdFile(input.files[0]);
+      input.value = '';
+    }
+  }
+
+  onJdDragOver(event: DragEvent): void { event.preventDefault(); this.jdIsDragOver = true; }
+  onJdDragLeave(event: DragEvent): void { this.jdIsDragOver = false; }
+
+  async onJdFileDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    this.jdIsDragOver = false;
+    const file = event.dataTransfer?.files?.[0];
+    if (file) await this.parseJdFile(file);
+  }
+
+  private async parseJdFile(file: File): Promise<void> {
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    const supported = ['pdf', 'docx', 'txt', 'doc', 'rtf'];
+    if (!supported.includes(ext ?? '')) {
+      this.showToastMessage(`Unsupported file type: .${ext}. Supported: ${supported.join(', ')}`, 'error');
+      return;
+    }
+
+    this.jdParsing = true;
+    this.jdFileName = file.name;
+    this.cdr.markForCheck();
+
+    try {
+      const result = await this.jdParser.parseJd(file, this.useAi);
+      this.jdParseResult = result;
+
+      // Auto-apply the parsed JD as criteria
+      this.criteria = this.jdParser.toCriteria(result);
+      this.selectedPreset = '';
+      this.showToastMessage(
+        `JD parsed: ${result.requiredSkills.length} required + ${result.preferredSkills.length} preferred skills extracted`,
+        'success'
+      );
+    } catch (e: any) {
+      this.showToastMessage(`Failed to parse JD: ${e.message || 'Unknown error'}`, 'error');
+      this.jdParseResult = null;
+    } finally {
+      this.jdParsing = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  clearJdPreset(): void {
+    this.jdParseResult = null;
+    this.jdFileName = '';
     this.cdr.markForCheck();
   }
 

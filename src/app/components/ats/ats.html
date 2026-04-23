@@ -101,6 +101,64 @@
       </div>
     </div>
 
+    <!-- JD Upload Section -->
+    <div class="jd-upload-section">
+      <div class="jd-upload-header">
+        <span class="jd-upload-icon">📋</span>
+        <div>
+          <h3>Upload Job Description</h3>
+          <p>Upload a JD file and let AI extract skills & requirements automatically</p>
+        </div>
+      </div>
+
+      @if (jdParseResult) {
+        <!-- Parsed JD Result -->
+        <div class="jd-result">
+          <div class="jd-result-header">
+            <div class="jd-result-info">
+              <span class="jd-result-icon">✅</span>
+              <div>
+                <strong>{{ jdParseResult.jobTitle }}</strong>
+                <span class="jd-result-file">{{ jdFileName }}</span>
+              </div>
+            </div>
+            <div class="jd-result-actions">
+              <button class="btn btn-outline btn-sm" (click)="clearJdPreset()">✕ Clear</button>
+            </div>
+          </div>
+          <div class="jd-result-stats">
+            <span class="jd-stat"><strong>{{ jdParseResult.requiredSkills.length }}</strong> Required</span>
+            <span class="jd-stat"><strong>{{ jdParseResult.preferredSkills.length }}</strong> Preferred</span>
+            <span class="jd-stat"><strong>{{ jdParseResult.minExperienceYears }}+</strong> Years Exp</span>
+            @if (useAi) {
+              <span class="jd-stat jd-stat-ai">🧠 AI-Classified</span>
+            }
+          </div>
+        </div>
+      } @else if (jdParsing) {
+        <!-- Parsing in progress -->
+        <div class="jd-parsing">
+          <div class="processing-spinner"></div>
+          <div class="jd-parsing-info">
+            <strong>Analyzing JD: {{ jdFileName }}</strong>
+            <p>Extracting skills, experience requirements, and classifying priorities...</p>
+          </div>
+        </div>
+      } @else {
+        <!-- JD Drop Zone -->
+        <div class="jd-dropzone" [class.drag-over]="jdIsDragOver"
+             (drop)="onJdFileDrop($event)" (dragover)="onJdDragOver($event)" (dragleave)="onJdDragLeave($event)">
+          <div class="jd-dropzone-content">
+            <span class="jd-dropzone-icon">📄</span>
+            <p class="jd-dropzone-title">Drop JD file here or click to browse</p>
+            <p class="jd-dropzone-hint">Supports .pdf, .docx, .txt, .doc, .rtf</p>
+          </div>
+          <input type="file" accept=".pdf,.docx,.txt,.doc,.rtf" (change)="onJdFileSelect($event)" #jdFileInput />
+          <button class="btn btn-sm btn-primary" (click)="jdFileInput.click()" [disabled]="jdParsing">📋 Upload JD</button>
+        </div>
+      }
+    </div>
+
     <!-- Screening Criteria Panel -->
     <div class="criteria-panel">
       <div class="criteria-section">
